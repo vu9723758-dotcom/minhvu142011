@@ -1,1 +1,1134 @@
+-- ============================================================================
+-- BLOX FRUITS ULTRA-POTATO & EXTREME PERFORMANCE OPTIMIZER (BF-UPEPO)
+-- Hỗ trợ đa nền tảng: Mobile (Delta, Codex, Fluxus, Arceus X) & PC (Wave, Solara, Synapse Z, Electron)
+-- ============================================================================
 
+-- ============================================================================
+-- [1] CẤU HÌNH ĐẦU VÀO (GLOBAL CONFIGURATION TABLE)
+-- ============================================================================
+getgenv().Fps               = "20"      -- [FPS]: Khóa FPS cực hạn ("15", "20", "30", "60" hoặc "inf", "max")
+getgenv().Optimize_UI       = "True"    -- [MOBILE UI]: "True" = Bật UI giám sát & Màn đen | "False" = Ẩn hoàn toàn UI
+getgenv().Transparent_Map   = "False"   -- [MAP MODE]: "False" = Map Xám xịt SmoothPlastic | "True" = X-Ray tàng hình map
+getgenv().AntiAFK           = "True"    -- [ANTI-AFK]: "True" = Chống văng sau 20 phút | "False" = Tắt
+getgenv().Graphics_Level    = "1"       -- [GRAPHICS]: Ép mức đồ họa Roblox Engine (Level 1 - 10)
+getgenv().Resolution_Scale  = "144p"    -- [RESOLUTION]: Giả lập độ phân giải siêu thấp ("144p" / "240p" / "360p")
+
+-- ============================================================================
+-- [2] KHỞI TẠO MÔI TRƯỜNG, DỌN DẸP PHIÊN CŨ & KHAI BÁO SERVICES
+-- ============================================================================
+if not game:IsLoaded() then
+    game.Loaded:Wait()
+end
+
+local GlobalEnv = (type(getgenv) == "function" and getgenv()) or _G
+
+if type(GlobalEnv._BF_UPEPO_CLEANUP) == "function" then
+    pcall(GlobalEnv._BF_UPEPO_CLEANUP)
+end
+
+local Players           = game:GetService("Players")
+local Workspace         = game:GetService("Workspace")
+local Lighting          = game:GetService("Lighting")
+local RunService        = game:GetService("RunService")
+local UserInputService  = game:GetService("UserInputService")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local CoreGui           = game:GetService("CoreGui")
+local Stats             = game:GetService("Stats")
+local VirtualUser       = game:GetService("VirtualUser")
+
+local LocalPlayer = Players.LocalPlayer
+while not LocalPlayer do
+    Players:GetPropertyChangedSignal("LocalPlayer"):Wait()
+    LocalPlayer = Players.LocalPlayer
+end
+
+local ActiveConnections = {}
+local ActiveGuiInstance = nil
+local IsRunning         = true
+
+local function TrackConnection(conn)
+    if conn then
+        ActiveConnections[#ActiveConnections + 1] = conn
+    end
+    return conn
+end
+
+-- Cache hằng số Engine tối ưu hiệu năng Luau VM
+local COLOR_MAP_GRAY    = Color3.fromRGB(115, 115, 115)
+local COLOR_ENTITY_GRAY = Color3.fromRGB(140, 140, 140)
+local COLOR_FOG_GRAY    = Color3.fromRGB(120, 120, 120)
+local COLOR_AMBIENT     = Color3.fromRGB(130, 130, 130)
+local MAT_SMOOTH        = Enum.Material.SmoothPlastic
+local ZERO_NUM_RANGE    = NumberRange.new(0)
+local FULL_TRANS_SEQ    = NumberSequence.new(1)
+local ZERO_PHYS_PROPS   = PhysicalProperties.new(0, 0, 0, 0, 0)
+local BATCH_SIZE        = 250
+
+-- Hàm bọc tương thích Executor an toàn (Anti-Console Error)
+local SafeSetHiddenProp = function(obj, prop, val)
+    if type(sethiddenproperty) == "function" then
+        return pcall(sethiddenproperty, obj, prop, val)
+    elseif type(set_hidden_property) == "function" then
+        return pcall(set_hidden_property, obj, prop, val)
+    end
+    return pcall(function()
+        obj[prop] = val
+    end)
+end
+
+local SafeSetFpsCap = function(value)
+    local fn = (type(setfpscap) == "function" and setfpscap)
+        or (type(set_fps_cap) == "function" and set_fps_cap)
+    if fn then
+        pcall(fn, value)
+    end
+end
+
+local SafeGetExecutorName = function()
+    local ok, name = pcall(function()
+        if type(identifyexecutor) == "function" then
+            return identifyexecutor()
+        elseif type(getexecutorname) == "function" then
+            return getexecutorname()
+        end
+        return "Unknown"
+    end)
+    return (ok and type(name) == "string") and string.lower(name) or "unknown"
+end
+
+-- ============================================================================
+-- [3] HÀM ĐỌC & CHUẨN HÓA CẤU HÌNH (CONFIG READER)
+-- ============================================================================
+local function ParseBool(val, defaultVal)
+    if type(val) == "boolean" then
+        return val
+    end
+    if type(val) == "string" then
+        local lower = string.lower(val)
+        if lower == "true" or lower == "1" or lower == "yes" or lower == "on" then
+            return true
+        elseif lower == "false" or lower == "0" or lower == "no" or lower == "off" then
+            return false
+        end
+    end
+    return defaultVal
+end
+
+local function ReadConfig()
+    local rawFps        = GlobalEnv.Fps              ~= nil and tostring(GlobalEnv.Fps)              or "20"
+    local rawUI         = GlobalEnv.Optimize_UI      ~= nil and GlobalEnv.Optimize_UI                or "True"
+    local rawXRay       = GlobalEnv.Transparent_Map  ~= nil and GlobalEnv.Transparent_Map            or "False"
+    local rawAntiAFK    = GlobalEnv.AntiAFK          ~= nil and GlobalEnv.AntiAFK                    or "True"
+    local rawGraphics   = GlobalEnv.Graphics_Level   ~= nil and tostring(GlobalEnv.Graphics_Level)   or "1"
+    local rawResolution = GlobalEnv.Resolution_Scale ~= nil and tostring(GlobalEnv.Resolution_Scale) or "144p"
+
+    -- Xử lý FPS Cap
+    local fpsLower = string.lower(rawFps)
+    local fpsIsUncapped = (fpsLower == "inf" or fpsLower == "max" or fpsLower == "unlimited")
+    local fpsNumeric = tonumber(rawFps)
+    if not fpsIsUncapped then
+        if not fpsNumeric or fpsNumeric < 5 then
+            fpsNumeric = 20
+        else
+            fpsNumeric = math.floor(fpsNumeric)
+        end
+    end
+
+    -- Xử lý Graphics Level (1 - 10)
+    local gfxLevel = tonumber(rawGraphics) or 1
+    gfxLevel = math.clamp(math.floor(gfxLevel), 1, 10)
+
+    -- Xử lý Resolution Scale
+    local resLower = string.lower(rawResolution)
+    if resLower ~= "144p" and resLower ~= "240p" and resLower ~= "360p" then
+        resLower = "144p"
+    end
+
+    return {
+        FpsRaw          = rawFps,
+        FpsUncapped     = fpsIsUncapped,
+        FpsTarget       = fpsNumeric,
+        OptimizeUI      = ParseBool(rawUI, true),
+        TransparentMap  = ParseBool(rawXRay, false),
+        AntiAFK         = ParseBool(rawAntiAFK, true),
+        GraphicsLevel   = gfxLevel,
+        ResolutionScale = resLower,
+    }
+end
+
+local Config = ReadConfig()
+
+-- ============================================================================
+-- [4] NHẬN DIỆN NỀN TẢNG (MOBILE VS PC) & ÁP DỤNG KHÓA FPS
+-- ============================================================================
+local Platform = (UserInputService.TouchEnabled and not UserInputService.KeyboardEnabled) and "Mobile" or "PC"
+local ExecutorName = SafeGetExecutorName()
+
+local function ApplyConfiguredFps()
+    if Config.FpsUncapped then
+        if string.find(ExecutorName, "wave") or string.find(ExecutorName, "synapse") then
+            SafeSetFpsCap(0)
+        else
+            SafeSetFpsCap(999)
+        end
+    else
+        SafeSetFpsCap(Config.FpsTarget)
+    end
+end
+
+ApplyConfiguredFps()
+
+-- ============================================================================
+-- [5] DANH SÁCH TRẮNG BẢO VỆ LOGIC BLOX FRUITS (CRITICAL GAME WHITELIST)
+-- ============================================================================
+local function IsDescendantOfNamedFolder(inst, folderName)
+    local folder = Workspace:FindFirstChild(folderName)
+    return folder ~= nil and (inst == folder or inst:IsDescendantOf(folder))
+end
+
+local function IsProtectedInteractable(inst)
+    -- Bảo vệ Quái vật & NPC
+    if IsDescendantOfNamedFolder(inst, "Enemies") or IsDescendantOfNamedFolder(inst, "NPCs") then
+        return true, "Entity"
+    end
+
+    -- Bảo vệ Thuyền & Phương tiện biển
+    if IsDescendantOfNamedFolder(inst, "Boats") or inst:IsA("VehicleSeat") or inst:IsA("Seat") then
+        return true, "Boat"
+    end
+
+    -- Kiểm tra tổ tiên xem có phải Nhân vật, Quái, Thuyền, Tool, Rương, Trái Ác Quỷ hoặc Hoa V2 không
+    local current = inst
+    for _ = 1, 6 do
+        if not current or current == Workspace or current == game then
+            break
+        end
+
+        if current:IsA("Tool") or current:IsA("Backpack") then
+            return true, "Tool"
+        end
+
+        if current:FindFirstChildOfClass("Humanoid") then
+            if LocalPlayer.Character and (current == LocalPlayer.Character) then
+                return true, "LocalCharacter"
+            end
+            return true, "Character"
+        end
+
+        if current:FindFirstChildOfClass("VehicleSeat") then
+            return true, "Boat"
+        end
+
+        local nameLower = string.lower(current.Name)
+        if string.find(nameLower, "chest")
+            or string.find(nameLower, "fruit")
+            or string.find(nameLower, "flower")
+            or string.find(nameLower, "berry")
+            or string.find(nameLower, "waterbase")
+            or string.find(nameLower, "waterplane") then
+            return true, "Interactable"
+        end
+
+        current = current.Parent
+    end
+
+    return false, nil
+end
+
+local function IsKenHakiEffect(inst)
+    local nameLower = string.lower(inst.Name)
+    if string.find(nameLower, "ken")
+        or string.find(nameLower, "instinct")
+        or string.find(nameLower, "observation")
+        or string.find(nameLower, "haki")
+        or string.find(nameLower, "dodg")
+        or string.find(nameLower, "vision") then
+        return true
+    end
+    return false
+end
+
+-- ============================================================================
+-- [6] ĐỘNG CƠ ĐỒ HỌA POTATO, LIGHTING & GIẢ LẬP ĐỘ PHÂN GIẢI 144P
+-- ============================================================================
+local QualityLevelMap = {
+    [1]  = { Enum.SavedQualitySetting.QualityLevel1,  Enum.QualityLevel.Level01 },
+    [2]  = { Enum.SavedQualitySetting.QualityLevel2,  Enum.QualityLevel.Level02 },
+    [3]  = { Enum.SavedQualitySetting.QualityLevel3,  Enum.QualityLevel.Level03 },
+    [4]  = { Enum.SavedQualitySetting.QualityLevel4,  Enum.QualityLevel.Level04 },
+    [5]  = { Enum.SavedQualitySetting.QualityLevel5,  Enum.QualityLevel.Level05 },
+    [6]  = { Enum.SavedQualitySetting.QualityLevel6,  Enum.QualityLevel.Level06 },
+    [7]  = { Enum.SavedQualitySetting.QualityLevel7,  Enum.QualityLevel.Level07 },
+    [8]  = { Enum.SavedQualitySetting.QualityLevel8,  Enum.QualityLevel.Level08 },
+    [9]  = { Enum.SavedQualitySetting.QualityLevel9,  Enum.QualityLevel.Level09 },
+    [10] = { Enum.SavedQualitySetting.QualityLevel10, Enum.QualityLevel.Level10 },
+}
+
+local function ApplyGraphicsAndResolution()
+    -- Ép mức đồ họa Engine (Graphics_Level)
+    local qPair = QualityLevelMap[Config.GraphicsLevel] or QualityLevelMap[1]
+    pcall(function()
+        UserSettings():GetService("UserGameSettings").SavedQualityLevel = qPair[1]
+    end)
+    pcall(function()
+        settings().Rendering.QualityLevel = qPair[2]
+    end)
+    pcall(function()
+        settings().Rendering.MeshPartDetailLevel = Enum.MeshPartDetailLevel.Level01
+    end)
+    pcall(function()
+        settings().Rendering.EagerBulkExecution = false
+    end)
+
+    -- Tắt cỏ 3D động và chuẩn hóa Lighting Technology
+    pcall(function()
+        SafeSetHiddenProp(Workspace.Terrain, "Decoration", false)
+    end)
+
+    if Platform == "PC" then
+        local okLegacy = SafeSetHiddenProp(Lighting, "Technology", Enum.Technology.Legacy)
+        if not okLegacy then
+            SafeSetHiddenProp(Lighting, "Technology", Enum.Technology.Compatibility)
+        end
+    else
+        SafeSetHiddenProp(Lighting, "Technology", Enum.Technology.Compatibility)
+    end
+
+    -- Thiết lập tầm nhìn Streaming & Sương mù theo Resolution_Scale (144p / 240p / 360p)
+    local streamMin, streamTarget, fogEndDist = 64, 128, 250
+    if Config.ResolutionScale == "240p" then
+        streamMin, streamTarget, fogEndDist = 96, 192, 320
+    elseif Config.ResolutionScale == "360p" then
+        streamMin, streamTarget, fogEndDist = 128, 256, 400
+    end
+
+    SafeSetHiddenProp(Workspace, "StreamingMinRadius", streamMin)
+    SafeSetHiddenProp(Workspace, "StreamingTargetRadius", streamTarget)
+
+    -- Ánh sáng phẳng & Bầu trời xám xịt (Gray Void Sky)
+    pcall(function()
+        Lighting.GlobalShadows = false
+        Lighting.Brightness = 1
+        Lighting.Ambient = COLOR_AMBIENT
+        Lighting.OutdoorAmbient = COLOR_AMBIENT
+        Lighting.EnvironmentDiffuseScale = 0
+        Lighting.EnvironmentSpecularScale = 0
+        Lighting.FogColor = COLOR_FOG_GRAY
+        Lighting.FogStart = 0
+        Lighting.FogEnd = fogEndDist
+        Lighting.ClockTime = 12
+    end)
+
+    -- Xóa hiệu ứng hậu kỳ trong Lighting & Camera (Bảo vệ Haki Quan Sát)
+    local function CleanPostProcessing(container)
+        if not container then return end
+        for _, child in ipairs(container:GetChildren()) do
+            if child:IsA("Sky") or child:IsA("Atmosphere") or child:IsA("Clouds") then
+                pcall(function() child:Destroy() end)
+            elseif child:IsA("BlurEffect")
+                or child:IsA("SunRaysEffect")
+                or child:IsA("BloomEffect")
+                or child:IsA("DepthOfFieldEffect") then
+                pcall(function()
+                    child.Enabled = false
+                    child:Destroy()
+                end)
+            elseif child:IsA("ColorCorrectionEffect") then
+                if not IsKenHakiEffect(child) then
+                    pcall(function() child.Enabled = false end)
+                end
+            end
+        end
+    end
+
+    CleanPostProcessing(Lighting)
+    CleanPostProcessing(Workspace.CurrentCamera)
+
+    -- Ngăn game tự bật lại Lighting/PostProcessing nặng
+    TrackConnection(Lighting.ChildAdded:Connect(function(child)
+        if child:IsA("Sky") or child:IsA("Atmosphere") or child:IsA("Clouds") then
+            pcall(function() child:Destroy() end)
+        elseif child:IsA("BlurEffect")
+            or child:IsA("SunRaysEffect")
+            or child:IsA("BloomEffect")
+            or child:IsA("DepthOfFieldEffect") then
+            pcall(function()
+                child.Enabled = false
+                child:Destroy()
+            end)
+        elseif child:IsA("ColorCorrectionEffect") and not IsKenHakiEffect(child) then
+            pcall(function() child.Enabled = false end)
+        end
+    end))
+
+    -- Tối ưu Nước biển (Terrain Water)
+    pcall(function()
+        local terrain = Workspace.Terrain
+        terrain.WaterWaveSize = 0
+        terrain.WaterWaveSpeed = 0
+        terrain.WaterReflectance = 0
+        if Config.TransparentMap then
+            terrain.WaterTransparency = 1
+        else
+            terrain.WaterTransparency = 0.85
+            terrain.WaterColor = COLOR_MAP_GRAY
+        end
+    end)
+end
+
+-- ============================================================================
+-- [7] BỘ XỬ LÝ VẬT THỂ, VFX, BẢN ĐỒ (XÁM XỊT VS X-RAY) & NHÂN VẬT
+-- ============================================================================
+local ActiveSoundBucket = 0
+local LastSoundReset    = os.clock()
+
+local function SuppressVFX(obj)
+    if obj:IsA("ParticleEmitter") then
+        pcall(function()
+            obj.Enabled = false
+            obj.Rate = 0
+            obj.Lifetime = ZERO_NUM_RANGE
+            obj.Transparency = FULL_TRANS_SEQ
+        end)
+        return true
+    elseif obj:IsA("Trail") then
+        pcall(function()
+            obj.Enabled = false
+            obj.Lifetime = 0
+            obj.Transparency = FULL_TRANS_SEQ
+        end)
+        return true
+    elseif obj:IsA("Beam") then
+        pcall(function()
+            obj.Enabled = false
+            obj.Transparency = FULL_TRANS_SEQ
+        end)
+        return true
+    elseif obj:IsA("Fire") then
+        pcall(function()
+            obj.Enabled = false
+            obj.Heat = 0
+            obj.Size = 0
+        end)
+        return true
+    elseif obj:IsA("Smoke") then
+        pcall(function()
+            obj.Enabled = false
+            obj.Opacity = 0
+            obj.Size = 0
+            obj.RiseVelocity = 0
+        end)
+        return true
+    elseif obj:IsA("Sparkles") then
+        pcall(function()
+            obj.Enabled = false
+        end)
+        return true
+    elseif obj:IsA("PointLight") or obj:IsA("SpotLight") or obj:IsA("SurfaceLight") then
+        pcall(function()
+            obj.Enabled = false
+            obj.Range = 0
+            obj.Shadows = false
+        end)
+        return true
+    elseif obj:IsA("Explosion") then
+        pcall(function()
+            obj.Visible = false
+            obj.BlastPressure = 0
+        end)
+        return true
+    end
+    return false
+end
+
+local function SimplifySound(obj)
+    if not obj:IsA("Sound") then return end
+    pcall(function()
+        local now = os.clock()
+        if now - LastSoundReset >= 1 then
+            ActiveSoundBucket = 0
+            LastSoundReset = now
+        end
+        ActiveSoundBucket = ActiveSoundBucket + 1
+
+        local nameLower = string.lower(obj.Name)
+        if ActiveSoundBucket > 6 or string.find(nameLower, "explos") or string.find(nameLower, "boom") or string.find(nameLower, "skill") then
+            obj.Volume = 0
+        elseif Platform == "Mobile" and obj.Volume > 0.25 then
+            obj.Volume = 0.2
+        end
+    end)
+end
+
+local function StripTextureOrMesh(obj)
+    if obj:IsA("Decal") or obj:IsA("Texture") or obj:IsA("SurfaceAppearance") then
+        pcall(function()
+            obj:Destroy()
+        end)
+        return true
+    elseif obj:IsA("SpecialMesh") then
+        pcall(function()
+            obj.TextureId = ""
+        end)
+        return true
+    end
+    return false
+end
+
+local function ProcessPart(obj)
+    if not obj:IsA("BasePart") then return end
+
+    local isProtected, protType = IsProtectedInteractable(obj)
+
+    -- 1. Bảo vệ & đơn giản hóa thực thể tương tác (Quái, NPC, Nhân vật, Thuyền, Vũ khí, Rương, Trái)
+    if isProtected then
+        pcall(function()
+            obj.Material = MAT_SMOOTH
+            obj.CastShadow = false
+            obj.Reflectance = 0
+            if obj:IsA("MeshPart") then
+                obj.TextureID = ""
+                if Config.ResolutionScale == "144p" then
+                    SafeSetHiddenProp(obj, "RenderFidelity", Enum.RenderFidelity.Performance)
+                end
+            end
+
+            if protType == "Entity" or protType == "Character" or protType == "LocalCharacter" then
+                if obj.Name ~= "HumanoidRootPart" then
+                    obj.Color = COLOR_ENTITY_GRAY
+                end
+            elseif protType == "Boat" or protType == "Tool" then
+                obj.Color = COLOR_MAP_GRAY
+            elseif protType == "Interactable" then
+                local nameLower = string.lower(obj.Name)
+                if string.find(nameLower, "waterbase") or string.find(nameLower, "waterplane") then
+                    if Config.TransparentMap then
+                        obj.Transparency = 1
+                    else
+                        obj.Color = COLOR_MAP_GRAY
+                    end
+                end
+            end
+        end)
+        return
+    end
+
+    -- 2. Xử lý bản đồ (Map) theo 2 chế độ: X-Ray (True) vs Xám Xịt (False)
+    if Config.TransparentMap then
+        -- Chế độ X-Ray: Xóa vật trang trí CanCollide == false, tàng hình vật va chạm CanCollide == true
+        local okCollide, canCollide = pcall(function() return obj.CanCollide end)
+        if okCollide and not canCollide then
+            local okDestroy = pcall(function()
+                -- Không xóa các khối neo/trigger có TouchInterest hoặc ProximityPrompt/ClickDetector
+                if obj:FindFirstChildOfClass("TouchTransmitter")
+                    or obj:FindFirstChildOfClass("ProximityPrompt")
+                    or obj:FindFirstChildOfClass("ClickDetector")
+                    or obj:FindFirstChildOfClass("Seat")
+                    or obj:FindFirstChildOfClass("VehicleSeat") then
+                    obj.Transparency = 1
+                    obj.CastShadow = false
+                else
+                    obj:Destroy()
+                end
+            end)
+            if okDestroy then return end
+        end
+
+        pcall(function()
+            obj.Transparency = 1
+            obj.CastShadow = false
+            obj.Reflectance = 0
+            obj.Material = MAT_SMOOTH
+            if obj:IsA("MeshPart") then
+                obj.TextureID = ""
+            end
+            if Platform == "PC" and obj.Anchored then
+                obj.CustomPhysicalProperties = ZERO_PHYS_PROPS
+            end
+        end)
+    else
+        -- Chế độ Xám Xịt Siêu Mờ (Monochrome SmoothPlastic)
+        pcall(function()
+            obj.Material = MAT_SMOOTH
+            obj.Color = COLOR_MAP_GRAY
+            obj.CastShadow = false
+            obj.Reflectance = 0
+            if obj:IsA("MeshPart") then
+                obj.TextureID = ""
+                if Config.ResolutionScale == "144p" then
+                    SafeSetHiddenProp(obj, "RenderFidelity", Enum.RenderFidelity.Performance)
+                end
+            end
+            if Platform == "PC" and obj.Anchored then
+                obj.CustomPhysicalProperties = ZERO_PHYS_PROPS
+            end
+        end)
+    end
+end
+
+local function OptimizeInstance(obj)
+    if not obj or not obj.Parent then return end
+
+    -- Bỏ qua Highlight / SelectionBox của Haki Quan Sát
+    if obj:IsA("Highlight") or obj:IsA("SelectionBox") then
+        return
+    end
+
+    -- Xử lý VFX (Particle, Trail, Beam, Fire, Smoke, Sparkles, Light)
+    if SuppressVFX(obj) then
+        return
+    end
+
+    -- Tối ưu BillboardGui trên Mobile (giảm khoảng cách hiện tên/máu quái)
+    if obj:IsA("BillboardGui") then
+        if Platform == "Mobile" then
+            pcall(function()
+                obj.MaxDistance = 50
+            end)
+        end
+        return
+    end
+
+    -- Xử lý âm thanh trùng lặp
+    if obj:IsA("Sound") then
+        SimplifySound(obj)
+        return
+    end
+
+    -- Xóa phụ kiện rườm rà trên người chơi khác (giữ nguyên vũ khí/hitbox)
+    if obj:IsA("Accessory") or obj:IsA("Hat") or obj:IsA("ShirtGraphic") or obj:IsA("CharacterMesh") then
+        local parentModel = obj.Parent
+        if parentModel and parentModel ~= LocalPlayer.Character and parentModel:FindFirstChildOfClass("Humanoid") then
+            pcall(function() obj:Destroy() end)
+            return
+        end
+    end
+
+    -- Xóa Decal, Texture, SurfaceAppearance, SpecialMesh TextureId
+    if StripTextureOrMesh(obj) then
+        return
+    end
+
+    -- Xử lý BasePart (Map, Entity, Boat, Tool)
+    if obj:IsA("BasePart") then
+        ProcessPart(obj)
+    end
+end
+
+local function OptimizeCharacterModel(char, isLocal)
+    if not char then return end
+    task.spawn(function()
+        local count = 0
+        for _, desc in ipairs(char:GetDescendants()) do
+            if not IsRunning then return end
+            if not isLocal and (desc:IsA("Accessory") or desc:IsA("Hat") or desc:IsA("ShirtGraphic") or desc:IsA("CharacterMesh") or desc:IsA("Shirt") or desc:IsA("Pants")) then
+                pcall(function() desc:Destroy() end)
+            else
+                OptimizeInstance(desc)
+            end
+            count = count + 1
+            if count % BATCH_SIZE == 0 then
+                task.wait()
+            end
+        end
+    end)
+end
+
+local function OptimizeLocalBackpack()
+    local backpack = LocalPlayer:FindFirstChildOfClass("Backpack")
+    if not backpack then return end
+    for _, desc in ipairs(backpack:GetDescendants()) do
+        if SuppressVFX(desc) then
+            -- Đã tắt VFX hào quang trên vũ khí, giữ nguyên Tool & Hitbox
+        elseif desc:IsA("BasePart") then
+            pcall(function()
+                desc.Material = MAT_SMOOTH
+                desc.Color = COLOR_MAP_GRAY
+                desc.CastShadow = false
+                desc.Reflectance = 0
+                if desc:IsA("MeshPart") then
+                    desc.TextureID = ""
+                end
+            end)
+        end
+    end
+end
+
+-- ============================================================================
+-- [8] CHẶN RUNG MÀN HÌNH (ANTI CAMERA SHAKE)
+-- ============================================================================
+local function SetupAntiCameraShake()
+    -- Vô hiệu hóa module CameraShaker của game nếu truy cập được
+    pcall(function()
+        for _, container in ipairs({ ReplicatedStorage, LocalPlayer:FindFirstChild("PlayerScripts") }) do
+            if container then
+                for _, mod in ipairs(container:GetDescendants()) do
+                    if mod:IsA("ModuleScript") and string.find(string.lower(mod.Name), "shaker") then
+                        local okReq, shaker = pcall(require, mod)
+                        if okReq and type(shaker) == "table" then
+                            if type(shaker.Shake) == "function" then
+                                shaker.Shake = function() end
+                            end
+                            if type(shaker.ShakeOnce) == "function" then
+                                shaker.ShakeOnce = function() end
+                            end
+                            if type(shaker.StartShake) == "function" then
+                                shaker.StartShake = function() end
+                            end
+                        end
+                    end
+                end
+            end
+        end
+    end)
+
+    -- Triệt tiêu rung trục Y/Z trên Humanoid.CameraOffset (bảo toàn ShiftLock trục X)
+    TrackConnection(RunService.RenderStepped:Connect(function()
+        local char = LocalPlayer.Character
+        if not char then return end
+        local hum = char:FindFirstChildOfClass("Humanoid")
+        if hum then
+            local offset = hum.CameraOffset
+            if offset.Y ~= 0 or offset.Z ~= 0 then
+                hum.CameraOffset = Vector3.new(offset.X, 0, 0)
+            end
+        end
+    end))
+end
+
+-- ============================================================================
+-- [9] HỒ SƠ TỐI ƯU RIÊNG BIỆT: MOBILE VS PC
+-- ============================================================================
+local function ApplyPlatformProfile()
+    if Platform == "Mobile" then
+        -- Mobile: Xóa Terrain trang trí (giữ Part va chạm đảo) & dọn RAM định kỳ mỗi 30 giây
+        pcall(function()
+            Workspace.Terrain:Clear()
+        end)
+
+        task.spawn(function()
+            while IsRunning do
+                task.wait(30)
+                if not IsRunning then break end
+                pcall(function()
+                    collectgarbage("collect")
+                end)
+            end
+        end)
+    else
+        -- PC: Tự động tắt âm thanh & hạ FPS về 10 khi ẩn cửa sổ (Multi-Instance / AFK)
+        local SavedMasterVolume = 0.5
+        pcall(function()
+            SavedMasterVolume = UserSettings():GetService("UserGameSettings").MasterVolume
+        end)
+
+        TrackConnection(UserInputService.WindowFocusReleased:Connect(function()
+            pcall(function()
+                local ugs = UserSettings():GetService("UserGameSettings")
+                if ugs.MasterVolume > 0 then
+                    SavedMasterVolume = ugs.MasterVolume
+                end
+                ugs.MasterVolume = 0
+            end)
+            SafeSetFpsCap(10)
+        end))
+
+        TrackConnection(UserInputService.WindowFocused:Connect(function()
+            pcall(function()
+                UserSettings():GetService("UserGameSettings").MasterVolume = SavedMasterVolume
+            end)
+            ApplyConfiguredFps()
+        end))
+    end
+end
+
+-- ============================================================================
+-- [10] HỆ THỐNG CHỐNG VĂNG GAME (ANTI-AFK KÉP)
+-- ============================================================================
+local function SetupAntiAFK()
+    if not Config.AntiAFK then return end
+
+    -- Cơ chế 1: Bắt sự kiện Idled
+    TrackConnection(LocalPlayer.Idled:Connect(function()
+        pcall(function()
+            VirtualUser:CaptureController()
+            VirtualUser:ClickButton2(Vector2.new())
+        end)
+    end))
+
+    -- Cơ chế 2: Dự phòng mỗi 15 phút xoay nhẹ Camera 0.01 radian + gửi tín hiệu VirtualUser
+    task.spawn(function()
+        while IsRunning do
+            task.wait(900)
+            if not IsRunning then break end
+            pcall(function()
+                VirtualUser:CaptureController()
+                VirtualUser:ClickButton2(Vector2.new())
+                local cam = Workspace.CurrentCamera
+                if cam then
+                    cam.CFrame = cam.CFrame * CFrame.Angles(0, 0.01, 0)
+                    task.wait(0.1)
+                    cam.CFrame = cam.CFrame * CFrame.Angles(0, -0.01, 0)
+                end
+            end)
+        end
+    end)
+end
+
+-- ============================================================================
+-- [11] GIAO DIỆN SIÊU GỌN RETRO & MÀN ĐEN TIẾT KIỆM GPU (COMPACT UI)
+-- ============================================================================
+local function GenerateRandomString(length)
+    local chars = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"
+    local out = table.create(length)
+    for i = 1, length do
+        local idx = math.random(1, #chars)
+        out[i] = string.sub(chars, idx, idx)
+    end
+    return table.concat(out)
+end
+
+local function CreateCompactUI()
+    if not Config.OptimizeUI then return end
+
+    local guiParent = nil
+    pcall(function()
+        if type(gethui) == "function" then
+            guiParent = gethui()
+        end
+    end)
+    if not guiParent then
+        local okCore = pcall(function()
+            local _ = CoreGui.Name
+            guiParent = CoreGui
+        end)
+        if not okCore or not guiParent then
+            guiParent = LocalPlayer:WaitForChild("PlayerGui")
+        end
+    end
+
+    -- ScreenGui gốc
+    local screenGui = Instance.new("ScreenGui")
+    screenGui.Name = GenerateRandomString(14)
+    screenGui.IgnoreGuiInset = true
+    screenGui.ResetOnSpawn = false
+    screenGui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
+    pcall(function() screenGui.DisplayOrder = 999999 end)
+    screenGui.Parent = guiParent
+    ActiveGuiInstance = screenGui
+
+    -- Thành phần 1: Lớp phủ Màn Đen Tiết Kiệm GPU (BlackScreenFrame)
+    local blackScreenFrame = Instance.new("Frame")
+    blackScreenFrame.Name = "BlackScreenFrame"
+    blackScreenFrame.Size = UDim2.new(1, 0, 1, 0)
+    blackScreenFrame.Position = UDim2.new(0, 0, 0, 0)
+    blackScreenFrame.BackgroundColor3 = Color3.fromRGB(0, 0, 0)
+    blackScreenFrame.BackgroundTransparency = 0
+    blackScreenFrame.BorderSizePixel = 0
+    blackScreenFrame.ZIndex = 1
+    blackScreenFrame.Visible = false
+    blackScreenFrame.Parent = screenGui
+
+    -- Thành phần 2: Bảng điều khiển nổi 8-bit/Retro (MainControlFrame)
+    local EXPANDED_SIZE  = UDim2.new(0, 160, 0, 75)
+    local MINIMIZED_SIZE = UDim2.new(0, 75, 0, 25)
+
+    local mainControlFrame = Instance.new("Frame")
+    mainControlFrame.Name = "MainControlFrame"
+    mainControlFrame.Size = EXPANDED_SIZE
+    mainControlFrame.Position = UDim2.new(0.5, -80, 0.05, 0)
+    mainControlFrame.BackgroundColor3 = Color3.fromRGB(25, 25, 25)
+    mainControlFrame.BorderSizePixel = 2
+    mainControlFrame.BorderColor3 = Color3.fromRGB(100, 100, 100)
+    mainControlFrame.ZIndex = 10
+    mainControlFrame.Active = true
+    mainControlFrame.Parent = screenGui
+
+    -- Nhãn thông số FPS & PING (StatsLabel)
+    local statsLabel = Instance.new("TextLabel")
+    statsLabel.Name = "StatsLabel"
+    statsLabel.Size = UDim2.new(1, -6, 0, 26)
+    statsLabel.Position = UDim2.new(0, 3, 0, 4)
+    statsLabel.BackgroundTransparency = 1
+    statsLabel.Font = Enum.Font.Code
+    statsLabel.TextSize = 12
+    statsLabel.TextColor3 = Color3.fromRGB(230, 230, 230)
+    statsLabel.Text = "FPS: -- | PING: --ms"
+    statsLabel.TextXAlignment = Enum.TextXAlignment.Center
+    statsLabel.ZIndex = 11
+    statsLabel.Parent = mainControlFrame
+
+    -- Nút Bật/Tắt Màn Đen (BlackScreenBtn)
+    local blackScreenBtn = Instance.new("TextButton")
+    blackScreenBtn.Name = "BlackScreenBtn"
+    blackScreenBtn.Size = UDim2.new(0.75, -6, 0, 28)
+    blackScreenBtn.Position = UDim2.new(0, 4, 0, 38)
+    blackScreenBtn.BackgroundColor3 = Color3.fromRGB(130, 30, 30)
+    blackScreenBtn.BorderSizePixel = 1
+    blackScreenBtn.BorderColor3 = Color3.fromRGB(90, 90, 90)
+    blackScreenBtn.Font = Enum.Font.Code
+    blackScreenBtn.TextSize = 11
+    blackScreenBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
+    blackScreenBtn.Text = "MÀN ĐEN: TẮT"
+    blackScreenBtn.AutoButtonColor = false
+    blackScreenBtn.ZIndex = 11
+    blackScreenBtn.Parent = mainControlFrame
+
+    -- Nút Thu Nhỏ / Phóng To (MinimizeBtn)
+    local minimizeBtn = Instance.new("TextButton")
+    minimizeBtn.Name = "MinimizeBtn"
+    minimizeBtn.Size = UDim2.new(0.2, 0, 0, 28)
+    minimizeBtn.Position = UDim2.new(0.78, 0, 0, 38)
+    minimizeBtn.BackgroundColor3 = Color3.fromRGB(50, 50, 50)
+    minimizeBtn.BorderSizePixel = 1
+    minimizeBtn.BorderColor3 = Color3.fromRGB(100, 100, 100)
+    minimizeBtn.Font = Enum.Font.Code
+    minimizeBtn.TextSize = 14
+    minimizeBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
+    minimizeBtn.Text = "-"
+    minimizeBtn.AutoButtonColor = false
+    minimizeBtn.ZIndex = 11
+    minimizeBtn.Parent = mainControlFrame
+
+    -- Trạng thái UI
+    local isBlackScreen = false
+    local isMinimized   = false
+    local currentFps    = 0
+    local currentPing   = "0"
+
+    local function UpdateStatsText()
+        if isMinimized then
+            statsLabel.Text = "FPS: " .. tostring(currentFps)
+        else
+            statsLabel.Text = "FPS: " .. tostring(currentFps) .. " | PING: " .. currentPing .. "ms"
+        end
+    end
+
+    local function SetMinimizedState(minimized)
+        isMinimized = minimized
+        if isMinimized then
+            blackScreenBtn.Visible = false
+            minimizeBtn.Visible = false
+            mainControlFrame.Size = MINIMIZED_SIZE
+            statsLabel.Size = UDim2.new(1, 0, 1, 0)
+            statsLabel.Position = UDim2.new(0, 0, 0, 0)
+            minimizeBtn.Text = "+"
+        else
+            mainControlFrame.Size = EXPANDED_SIZE
+            statsLabel.Size = UDim2.new(1, -6, 0, 26)
+            statsLabel.Position = UDim2.new(0, 3, 0, 4)
+            blackScreenBtn.Visible = true
+            minimizeBtn.Visible = true
+            minimizeBtn.Text = "-"
+        end
+        UpdateStatsText()
+    end
+
+    -- Xử lý bật/tắt Màn Đen & Set3dRenderingEnabled
+    TrackConnection(blackScreenBtn.MouseButton1Click:Connect(function()
+        isBlackScreen = not isBlackScreen
+        blackScreenFrame.Visible = isBlackScreen
+        if isBlackScreen then
+            blackScreenBtn.BackgroundColor3 = Color3.fromRGB(25, 115, 45)
+            blackScreenBtn.Text = "MÀN ĐEN: BẬT"
+            pcall(function()
+                RunService:Set3dRenderingEnabled(false)
+            end)
+        else
+            blackScreenBtn.BackgroundColor3 = Color3.fromRGB(130, 30, 30)
+            blackScreenBtn.Text = "MÀN ĐEN: TẮT"
+            pcall(function()
+                RunService:Set3dRenderingEnabled(true)
+            end)
+        end
+    end))
+
+    -- Xử lý nút Thu nhỏ / Phóng to
+    TrackConnection(minimizeBtn.MouseButton1Click:Connect(function()
+        SetMinimizedState(not isMinimized)
+    end))
+
+    -- Cơ chế Kéo Thả mượt mà (PC Chuột + Mobile Cảm ứng) & Click mở rộng khi đang thu nhỏ
+    local dragging      = false
+    local dragInput     = nil
+    local dragStart     = nil
+    local startPos      = nil
+    local movedDistance = 0
+
+    TrackConnection(mainControlFrame.InputBegan:Connect(function(input)
+        if input.UserInputType == Enum.UserInputType.MouseButton1
+            or input.UserInputType == Enum.UserInputType.Touch then
+            dragging = true
+            dragStart = input.Position
+            startPos = mainControlFrame.Position
+            movedDistance = 0
+
+            TrackConnection(input.Changed:Connect(function()
+                if input.UserInputState == Enum.UserInputState.End then
+                    dragging = false
+                    if isMinimized and movedDistance < 6 then
+                        SetMinimizedState(false)
+                    end
+                end
+            end))
+        end
+    end))
+
+    TrackConnection(mainControlFrame.InputChanged:Connect(function(input)
+        if input.UserInputType == Enum.UserInputType.MouseMovement
+            or input.UserInputType == Enum.UserInputType.Touch then
+            dragInput = input
+        end
+    end))
+
+    TrackConnection(UserInputService.InputChanged:Connect(function(input)
+        if dragging and input == dragInput then
+            local delta = input.Position - dragStart
+            movedDistance = delta.Magnitude
+            mainControlFrame.Position = UDim2.new(
+                startPos.X.Scale,
+                startPos.X.Offset + delta.X,
+                startPos.Y.Scale,
+                startPos.Y.Offset + delta.Y
+            )
+        end
+    end))
+
+    -- Vòng đếm FPS (chu kỳ 0.5 giây) & đọc PING thực tế
+    local frameCount = 0
+    local lastTick   = os.clock()
+
+    TrackConnection(RunService.RenderStepped:Connect(function()
+        frameCount = frameCount + 1
+        local now = os.clock()
+        local elapsed = now - lastTick
+        if elapsed >= 0.5 then
+            currentFps = math.floor((frameCount / elapsed) + 0.5)
+            frameCount = 0
+            lastTick = now
+
+            pcall(function()
+                local rawPing = Stats.Network.ServerStatsItem["Data Ping"]:GetValueString()
+                local numPing = string.match(rawPing, "%d+")
+                if numPing then
+                    currentPing = numPing
+                end
+            end)
+
+            UpdateStatsText()
+        end
+    end))
+end
+
+-- ============================================================================
+-- [12] KHỞI CHẠY QUÉT THEO LÔ (BATCH PROCESSING) & LẮNG NGHE THỜI GIAN THỰC
+-- ============================================================================
+local function StartOptimizationEngine()
+    -- 1. Áp dụng đồ họa, độ phân giải 144p & Lighting
+    ApplyGraphicsAndResolution()
+
+    -- 2. Khởi tạo UI siêu nhẹ & Màn đen
+    CreateCompactUI()
+
+    -- 3. Kích hoạt Anti-AFK & Chặn rung Camera
+    SetupAntiAFK()
+    SetupAntiCameraShake()
+
+    -- 4. Áp dụng chiến lược tối ưu riêng theo nền tảng (Mobile vs PC)
+    ApplyPlatformProfile()
+
+    -- 5. Đăng ký sự kiện thời gian thực bắt VFX & vật thể mới tức thì
+    TrackConnection(Workspace.DescendantAdded:Connect(function(obj)
+        OptimizeInstance(obj)
+    end))
+
+    TrackConnection(ReplicatedStorage.DescendantAdded:Connect(function(obj)
+        SuppressVFX(obj)
+    end))
+
+    -- Lắng nghe người chơi & nhân vật mới spawn
+    local function HookPlayer(plr)
+        local isLocal = (plr == LocalPlayer)
+        if plr.Character then
+            OptimizeCharacterModel(plr.Character, isLocal)
+        end
+        TrackConnection(plr.CharacterAdded:Connect(function(char)
+            task.wait(0.2)
+            OptimizeCharacterModel(char, isLocal)
+            if isLocal then
+                OptimizeLocalBackpack()
+            end
+        end))
+    end
+
+    for _, plr in ipairs(Players:GetPlayers()) do
+        HookPlayer(plr)
+    end
+    TrackConnection(Players.PlayerAdded:Connect(HookPlayer))
+
+    -- Theo dõi vật phẩm mới trong Backpack của LocalPlayer
+    local backpack = LocalPlayer:FindFirstChildOfClass("Backpack")
+    if backpack then
+        OptimizeLocalBackpack()
+        TrackConnection(backpack.DescendantAdded:Connect(function(obj)
+            if not SuppressVFX(obj) and obj:IsA("BasePart") then
+                pcall(function()
+                    obj.Material = MAT_SMOOTH
+                    obj.Color = COLOR_MAP_GRAY
+                    obj.CastShadow = false
+                    obj.Reflectance = 0
+                end)
+            end
+        end))
+    end
+
+    -- 6. Quét toàn bộ Workspace ban đầu theo lô (250 đối tượng / task.wait() chống đứng máy)
+    task.spawn(function()
+        local descendants = Workspace:GetDescendants()
+        local total = #descendants
+        for i = 1, total do
+            if not IsRunning then break end
+            OptimizeInstance(descendants[i])
+            if i % BATCH_SIZE == 0 then
+                task.wait()
+            end
+        end
+
+        -- Quét bổ sung VFX có sẵn trong ReplicatedStorage theo lô
+        local repDescendants = ReplicatedStorage:GetDescendants()
+        for i = 1, #repDescendants do
+            if not IsRunning then break end
+            SuppressVFX(repDescendants[i])
+            if i % BATCH_SIZE == 0 then
+                task.wait()
+            end
+        end
+
+        pcall(function()
+            collectgarbage("collect")
+        end)
+    end)
+end
+
+-- Đăng ký hàm dọn dẹp an toàn khi chạy lại script
+GlobalEnv._BF_UPEPO_CLEANUP = function()
+    IsRunning = false
+    for i = 1, #ActiveConnections do
+        pcall(function()
+            ActiveConnections[i]:Disconnect()
+        end)
+    end
+    table.clear(ActiveConnections)
+    pcall(function()
+        RunService:Set3dRenderingEnabled(true)
+    end)
+    if ActiveGuiInstance then
+        pcall(function()
+            ActiveGuiInstance:Destroy()
+        end)
+        ActiveGuiInstance = nil
+    end
+end
+
+-- Kích hoạt toàn bộ hệ thống BF-UPEPO
+StartOptimizationEngine()
