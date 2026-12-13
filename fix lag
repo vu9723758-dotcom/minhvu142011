@@ -190,9 +190,9 @@ local function IsProtectedInteractable(inst)
         return true, "Boat"
     end
 
-    -- Kiểm tra tổ tiên xem có phải Nhân vật, Quái, Thuyền, Tool, Rương, Trái Ác Quỷ hoặc Hoa V2 không
+    -- Thay thế vòng lặp "for _ = 1, 6 do" trong hàm IsProtectedInteractable(inst) bằng đoạn này:
     local current = inst
-    for _ = 1, 6 do
+    for _ = 1, 10 do
         if not current or current == Workspace or current == game then
             break
         end
@@ -213,6 +213,21 @@ local function IsProtectedInteractable(inst)
         end
 
         local nameLower = string.lower(current.Name)
+
+        -- Bảo vệ cây phá được (Hydra / nhiệm vụ Blaze Ember) & vật phẩm rơi
+        if string.find(nameLower, "tree")
+            or string.find(nameLower, "trunk")
+            or string.find(nameLower, "leaf")
+            or string.find(nameLower, "leaves")
+            or string.find(nameLower, "bamboo")
+            or string.find(nameLower, "destruct")
+            or string.find(nameLower, "breakable")
+            or string.find(nameLower, "ember")
+            or string.find(nameLower, "blaze")
+            or current:GetAttribute("Breakable") ~= nil then
+            return true, "Tree"
+        end
+
         if string.find(nameLower, "chest")
             or string.find(nameLower, "fruit")
             or string.find(nameLower, "flower")
@@ -226,8 +241,7 @@ local function IsProtectedInteractable(inst)
     end
 
     return false, nil
-end
-
+end -- <-- THÊM CHỮ END NÀY ĐỂ ĐÓNG HÀM IsProtectedInteractable
 local function IsKenHakiEffect(inst)
     local nameLower = string.lower(inst.Name)
     if string.find(nameLower, "ken")
@@ -406,7 +420,7 @@ local function SuppressVFX(obj)
         return true
     elseif obj:IsA("Smoke") then
         pcall(function()
-            obj.Enabled = false
+            obj.EnaZZZZbled = false
             obj.Opacity = 0
             obj.Size = 0
             obj.RiseVelocity = 0
@@ -475,6 +489,14 @@ local function ProcessPart(obj)
 
     -- 1. Bảo vệ & đơn giản hóa thực thể tương tác (Quái, NPC, Nhân vật, Thuyền, Vũ khí, Rương, Trái)
     if isProtected then
+        -- >>> DÁN THÊM 6 DÒNG NÀY <<<
+        if protType == "Tree" then
+            pcall(function()
+                obj.CastShadow = false
+            end)
+            return
+        end
+        -- >>> HẾT PHẦN DÁN THÊM <<<
         pcall(function()
             obj.Material = MAT_SMOOTH
             obj.CastShadow = false
